@@ -439,3 +439,48 @@ func TestScreenUsesGpuScreenRecorder(t *testing.T) {
 	}
 	result(t, r.send("stream.stop", nil, false))
 }
+
+// A drag holds the left button; a stream that ends mid-drag must not leave it pressed.
+func TestDragReleasedWhenStreamEnds(t *testing.T) {
+	r := newRig(t)
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	st := &streamer{pc: pc, ctx: ctx, cancel: cancel, mon: monitor{Name: "eDP-1", Width: 1920, Height: 1080, Scale: 1}}
+	r.agent.input(ctx, st, []byte(`{"t":"down","x":0.1,"y":0.5}`))
+	r.agent.input(ctx, st, []byte(`{"t":"move","x":0.4,"y":0.5}`))
+	if !r.sys.ran("ydotool click 0x40") {
+		t.Fatalf("drag did not press the button: %v", r.sys.calls)
+	}
+	r.agent.endStream(st)
+	if !r.sys.ran("ydotool click 0x80") {
+		t.Fatalf("button still held after the stream ended: %v", r.sys.calls)
+	}
+}
+
+// Without a drag nothing is released at the end (a stray release could end a drag on the desktop).
+func TestNoReleaseWithoutDrag(t *testing.T) {
+	r := newRig(t)
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	st := &streamer{pc: pc, ctx: ctx, cancel: cancel, mon: monitor{Name: "eDP-1", Width: 1920, Height: 1080, Scale: 1}}
+	r.agent.input(ctx, st, []byte(`{"t":"down","x":0.1,"y":0.5}`))
+	r.agent.input(ctx, st, []byte(`{"t":"up","x":0.4,"y":0.5}`))
+	r.agent.endStream(st)
+	n := 0
+	r.sys.mu.Lock()
+	for _, c := range r.sys.calls {
+		if c == "ydotool click 0x80" {
+			n++
+		}
+	}
+	r.sys.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("want exactly one release, got %d: %v", n, r.sys.calls)
+	}
+}

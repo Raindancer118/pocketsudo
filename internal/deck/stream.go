@@ -49,6 +49,7 @@ type streamer struct {
 	camera   bool
 	mic      bool
 	notice   bool // camera or microphone indicator shown
+	held     bool // left button pressed by a drag from the phone
 	mu       sync.Mutex
 }
 
@@ -216,10 +217,7 @@ func (a *Agent) streamStart(ctx context.Context, body json.RawMessage) (json.Raw
 			return
 		}
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
-			st.mu.Lock()
-			mon := st.mon
-			st.mu.Unlock()
-			a.input(sctx, mon, msg.Data)
+			a.input(sctx, st, msg.Data)
 		})
 	})
 	pc.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
@@ -299,6 +297,13 @@ func (a *Agent) endStream(st *streamer) {
 	a.mu.Unlock()
 	st.cancel()
 	st.pc.Close()
+	st.mu.Lock()
+	held := st.held
+	st.held = false
+	st.mu.Unlock()
+	if held {
+		a.sys.Run(context.Background(), "ydotool", "click", "0x80")
+	}
 	if st.notice {
 		st.notice = false
 		a.sys.Start(context.Background(), "notify-send", "-a", "PocketHub", "PocketHub", "Übertragung beendet.")
@@ -528,10 +533,18 @@ type inputMsg struct {
 	Button string  `json:"button"`
 }
 
-func (a *Agent) input(ctx context.Context, mon monitor, raw []byte) {
+func (a *Agent) input(ctx context.Context, st *streamer, raw []byte) {
+	st.mu.Lock()
+	mon := st.mon
+	st.mu.Unlock()
 	var m inputMsg
 	if json.Unmarshal(raw, &m) != nil || mon.Name == "" {
 		return
+	}
+	setHeld := func(v bool) {
+		st.mu.Lock()
+		st.held = v
+		st.mu.Unlock()
 	}
 	w, h := mon.size()
 	x := mon.X + int(math.Round(clamp01(m.X)*float64(w)))
@@ -554,9 +567,11 @@ func (a *Agent) input(ctx context.Context, mon monitor, raw []byte) {
 	case "down":
 		move()
 		a.sys.Run(ctx, "ydotool", "click", "0x40")
+		setHeld(true)
 	case "up":
 		move()
 		a.sys.Run(ctx, "ydotool", "click", "0x80")
+		setHeld(false)
 	case "scroll":
 		steps := int(math.Round(m.DY))
 		if steps != 0 {
