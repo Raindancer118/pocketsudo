@@ -68,6 +68,13 @@ final class Zoom {
         return new double[]{px, py};
     }
 
+    /** Like toPicture, but a touch outside sticks to the nearest edge (a drag may leave the picture). */
+    double[] toPictureClamped(float x, float y) {
+        if (w <= 0 || h <= 0) return null;
+        double px = (x - left - tx) / (w * (double) s), py = (y - top - ty) / (h * (double) s);
+        return new double[]{Math.max(0, Math.min(1, px)), Math.max(0, Math.min(1, py))};
+    }
+
     private void clamp() {
         tx = clampAxis(tx, cw, left, w * s);
         ty = clampAxis(ty, ch, top, h * s);

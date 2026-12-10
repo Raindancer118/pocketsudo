@@ -64,4 +64,13 @@ public class ZoomTest {
         assertEquals(0, z.tx(), 1e-9);
         assertEquals(0, z.ty(), 1e-9);
     }
+
+    @Test
+    public void clampedMapsOutsideTouchesToTheNearestEdge() {
+        Zoom z = zoom();
+        assertEquals(0.5, z.toPictureClamped(500, 20)[0], 1e-9);
+        assertEquals(0.0, z.toPictureClamped(500, 20)[1], 1e-9);
+        assertEquals(1.0, z.toPictureClamped(1200, 600)[0], 1e-9);
+        assertEquals(1.0, z.toPictureClamped(1200, 600)[1], 1e-9);
+    }
 }

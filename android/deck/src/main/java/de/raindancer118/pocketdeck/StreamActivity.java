@@ -2,9 +2,10 @@ package de.raindancer118.pocketdeck;
 
 import android.content.Intent;
 import android.os.Bundle;
-import android.view.GestureDetector;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.LinearLayout;
@@ -43,8 +44,6 @@ import de.raindancer118.pocketcore.DeckCrypto;
 
 /** Live screen or webcam of the computer; touch becomes mouse input. */
 public class StreamActivity extends AppCompatActivity {
-    private static final long MOVE_EVERY_MS = 30;
-
     private Deck deck;
     private EglBase egl;
     private PeerConnectionFactory factory;
@@ -58,7 +57,6 @@ public class StreamActivity extends AppCompatActivity {
     /** id → [kind ("screen"/"camera"), output or device, label] */
     private final java.util.LinkedHashMap<String, String[]> sources = new java.util.LinkedHashMap<>();
     private int frameW, frameH;
-    private long lastMove;
     private float scrollAcc;
     private static final int MAX_RECONNECTS = 3;
     private int reconnects;
@@ -606,56 +604,37 @@ public class StreamActivity extends AppCompatActivity {
     // ---- touch → mouse ----
 
     private void setupTouch() {
-        GestureDetector g = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-            // without this Android stops delivering the rest of the gesture
+        View touch = findViewById(R.id.touch);
+        TouchMouse mouse = new TouchMouse(ViewConfiguration.get(this).getScaledTouchSlop(), new TouchMouse.Out() {
             @Override
-            public boolean onDown(@NonNull MotionEvent e) {
-                return true;
+            public void mouse(String type, float x, float y) {
+                send(type, x, y, 0);
             }
 
             @Override
-            public boolean onSingleTapConfirmed(@NonNull MotionEvent e) {
-                send("tap", e.getX(), e.getY(), 0);
-                return true;
+            public void pan(float dx, float dy) {
+                zoom.panBy(dx, dy);
+                applyZoom();
             }
 
             @Override
-            public boolean onDoubleTap(@NonNull MotionEvent e) {
-                send("tap", e.getX(), e.getY(), 0);
-                send("tap", e.getX(), e.getY(), 0);
-                return true;
+            public void held() {
+                touch.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             }
 
             @Override
-            public void onLongPress(@NonNull MotionEvent e) {
-                send("right", e.getX(), e.getY(), 0);
-            }
-
-            @Override
-            public boolean onScroll(MotionEvent e1, @NonNull MotionEvent e2, float dx, float dy) {
-                if (zoom.zoomed()) {
-                    // zoomed in: one finger moves the picture like any image viewer
-                    zoom.panBy(-dx, -dy);
-                    applyZoom();
-                    return true;
-                }
-                long now = System.currentTimeMillis();
-                if (now - lastMove >= MOVE_EVERY_MS) {
-                    lastMove = now;
-                    send("move", e2.getX(), e2.getY(), 0);
-                }
-                return true;
+            public boolean zoomed() {
+                return zoom.zoomed();
             }
         });
-        findViewById(R.id.touch).setOnTouchListener((v, e) -> {
+        Runnable longPress = mouse::longPress;
+        touch.setOnTouchListener((v, e) -> {
             int action = e.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) two = TWO_NONE;
             if (action == MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount() == 2 && two == TWO_NONE) {
                 // a second finger ends any tap, long press or drag of the first
-                MotionEvent cancel = MotionEvent.obtain(e);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                g.onTouchEvent(cancel);
-                cancel.recycle();
+                main.removeCallbacks(longPress);
+                mouse.cancel();
                 two = TWO_UNDECIDED;
                 startSpan = lastSpan = span(e);
                 startFx = lastFx = (e.getX(0) + e.getX(1)) / 2;
@@ -667,8 +646,26 @@ public class StreamActivity extends AppCompatActivity {
                 if (action == MotionEvent.ACTION_UP) v.performClick();
                 return true;
             }
-            if (action == MotionEvent.ACTION_UP) v.performClick();
-            return g.onTouchEvent(e);
+            switch (action) {
+                case MotionEvent.ACTION_DOWN:
+                    mouse.down(e.getX(), e.getY(), e.getEventTime());
+                    main.postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    mouse.move(e.getX(), e.getY(), e.getEventTime());
+                    break;
+                case MotionEvent.ACTION_UP:
+                    main.removeCallbacks(longPress);
+                    mouse.up(e.getX(), e.getY(), e.getEventTime());
+                    v.performClick();
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    main.removeCallbacks(longPress);
+                    mouse.cancel();
+                    break;
+                default:
+            }
+            return true;
         });
     }
 
@@ -734,7 +731,9 @@ public class StreamActivity extends AppCompatActivity {
     /** Maps a touch on the full-screen touch layer into 0..1 of the picture. */
     private void send(String type, float tx, float ty, int dy) {
         if (input == null || input.state() != DataChannel.State.OPEN) return;
-        double[] p = zoom.toPicture(tx, ty);
+        // a drag stuck to the edge still releases; a dropped down/up pair would leave the button pressed
+        boolean drag = type.equals("down") || type.equals("move") || type.equals("up");
+        double[] p = drag ? zoom.toPictureClamped(tx, ty) : zoom.toPicture(tx, ty);
         if (p == null) return;
         String msg = "{\"t\":\"" + type + "\",\"x\":" + p[0] + ",\"y\":" + p[1] + ",\"dy\":" + dy + "}";
         input.send(new DataChannel.Buffer(ByteBuffer.wrap(msg.getBytes(StandardCharsets.UTF_8)), false));
