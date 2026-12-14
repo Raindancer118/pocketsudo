@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,7 +21,40 @@ type Client struct {
 
 func NewClient(base, token string) *Client {
 	return &Client{Base: strings.TrimRight(base, "/"), Token: token,
-		HTTP: &http.Client{Timeout: 40 * time.Second}}
+		HTTP: &http.Client{Timeout: 40 * time.Second, Transport: &poolTransport{cur: newTransport()}}}
+}
+
+func newTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: 10 * time.Second, PingTimeout: 5 * time.Second}
+	return tr
+}
+
+// poolTransport swaps in a fresh connection pool after any transport error.
+// A timed-out HTTP/2 request only resets its stream, so a connection stranded
+// by a route change (VPN up/down, WLAN switch) otherwise stays in the pool.
+type poolTransport struct {
+	mu  sync.Mutex
+	cur *http.Transport
+}
+
+func (p *poolTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	p.mu.Lock()
+	tr := p.cur
+	p.mu.Unlock()
+	resp, err := tr.RoundTrip(req)
+	if err != nil && (req.Context().Err() == nil || errors.Is(err, context.DeadlineExceeded)) {
+		p.mu.Lock()
+		if p.cur == tr {
+			p.cur = newTransport()
+			if tr.TLSClientConfig != nil {
+				p.cur.TLSClientConfig = tr.TLSClientConfig.Clone()
+			}
+		}
+		p.mu.Unlock()
+		tr.CloseIdleConnections()
+	}
+	return resp, err
 }
 
 type HTTPError struct {
